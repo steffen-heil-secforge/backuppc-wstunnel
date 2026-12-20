@@ -35,7 +35,11 @@ tunnelcert_set() {
         return 1
     fi
     sum=$(tunnelcert_checksum "$fp")
-    FP="$fp" SUM="$sum" perl -i -0777 -pe '
+    # Edit into a temp file and copy the content back, so the host config keeps
+    # its inode, owner (backuppc) and mode; perl -i would leave a root-owned file.
+    local tmp
+    tmp=$(mktemp) || return 1
+    FP="$fp" SUM="$sum" perl -0777 -pe '
         my ($fp, $sum) = ($ENV{FP}, $ENV{SUM});
         s/^[ \t]*#[ \t]*TunnelCert:.*\n//mg;
         if (/^\$Conf\{ClientComment\}/m) {
@@ -48,7 +52,9 @@ tunnelcert_set() {
             $_ .= "\$Conf{ClientComment} = \x27TunnelCert:$sum\x27;\n";
         }
         $_ = "# TunnelCert:$fp\n" . $_;
-    ' "$file"
+    ' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
+    cat "$tmp" > "$file" || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
     # verify
     if [ "$(grep -c "^# TunnelCert:$fp\$" "$file")" != 1 ] \
         || ! grep -q "^\$Conf{ClientComment}.*TunnelCert:$sum" "$file"; then
