@@ -30,8 +30,10 @@ tunnelcert_set() {
         echo "tunnelcert_set: invalid fingerprint: $2" >&2
         return 1
     fi
-    if [ ! -f "$file" ]; then
-        echo "tunnelcert_set: $file not found" >&2
+    # Refuse symlinks and non-regular files: this runs as root on a file in a
+    # directory the backuppc user can write to.
+    if [ -L "$file" ] || [ ! -f "$file" ]; then
+        echo "tunnelcert_set: $file is missing, a symlink or not a regular file" >&2
         return 1
     fi
     sum=$(tunnelcert_checksum "$fp")
