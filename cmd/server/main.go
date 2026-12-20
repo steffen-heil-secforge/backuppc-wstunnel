@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"log"
 	"net"
@@ -38,9 +39,14 @@ var (
 
 	// Regex to parse Perl config: $Conf{RsyncdClientPort} = 64701;
 	portRegex = regexp.MustCompile(`\$Conf\{RsyncdClientPort\}\s*=\s*['"]?(\d+)['"]?\s*;`)
-	// Regex to parse fingerprint from $Conf{ClientComment}: TunnelCert:sha256:abc123...
-	commentRegex      = regexp.MustCompile(`\$Conf\{ClientComment\}\s*=\s*['"](.+?)['"]\s*;`)
+	// Full fingerprint on its own Perl comment line (not shown in the web UI):
+	//   # TunnelCert:sha256:<64 hex>
+	fingerprintLine = regexp.MustCompile(`^\s*#\s*TunnelCert:(sha256:[a-fA-F0-9]{64})\s*$`)
+	// $Conf{ClientComment} holds either a short checksum (TunnelCert:<8 hex>,
+	// CRC32 of the full fingerprint) or, in the legacy format, the full fingerprint.
+	commentRegex      = regexp.MustCompile(`\$Conf\{ClientComment\}\s*=\s*['"](.*?)['"]\s*;`)
 	fingerprintInText = regexp.MustCompile(`TunnelCert:(sha256:[a-fA-F0-9]+)`)
+	checksumInText    = regexp.MustCompile(`TunnelCert:([a-fA-F0-9]{8})\b`)
 )
 
 type context struct {
@@ -181,32 +187,77 @@ func parsePortFromFile(filename string) (int, error) {
 	return 0, fmt.Errorf("port not found in %s", filename)
 }
 
-// getCertFingerprint reads the expected fingerprint from ClientComment in BackupPC config
+// getCertFingerprint reads the expected fingerprint from the BackupPC host config
 func getCertFingerprint(hostname string) (string, error) {
 	hostConf := fmt.Sprintf("%s/%s.pl", backuppcConfDir, hostname)
 	return parseFingerprintFromFile(hostConf)
 }
 
+// fingerprintChecksum returns the short checksum shown in ClientComment:
+// CRC32 (IEEE) of the full fingerprint text "sha256:<hex>", as 8 lowercase hex digits.
+func fingerprintChecksum(fingerprint string) string {
+	return fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(strings.ToLower(fingerprint))))
+}
+
 func parseFingerprintFromFile(filename string) (string, error) {
-	file, err := os.Open(filename)
+	data, err := os.ReadFile(filename)
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	return parseFingerprint(string(data), filename)
+}
 
-	scanner := bufio.NewScanner(file)
+// parseFingerprint finds the expected certificate fingerprint in a host config.
+//
+// Preferred format: the full fingerprint on a comment line
+// "# TunnelCert:sha256:<64 hex>" plus a short checksum "TunnelCert:<8 hex>"
+// in $Conf{ClientComment}. The checksum must match the fingerprint.
+// Legacy format: the full fingerprint inside $Conf{ClientComment}.
+func parseFingerprint(content, filename string) (string, error) {
+	var lineFP, legacyFP, checksum string
+	scanner := bufio.NewScanner(strings.NewReader(content))
 	for scanner.Scan() {
 		line := scanner.Text()
-		// Look for ClientComment containing TunnelCert:sha256:...
-		commentMatch := commentRegex.FindStringSubmatch(line)
-		if len(commentMatch) == 2 {
-			fpMatch := fingerprintInText.FindStringSubmatch(commentMatch[1])
-			if len(fpMatch) == 2 {
-				return strings.ToLower(fpMatch[1]), nil
+		if m := fingerprintLine.FindStringSubmatch(line); m != nil {
+			fp := strings.ToLower(m[1])
+			if lineFP != "" && lineFP != fp {
+				return "", fmt.Errorf("%s: more than one '# TunnelCert:' line with different fingerprints", filename)
+			}
+			lineFP = fp
+			continue
+		}
+		if m := commentRegex.FindStringSubmatch(line); m != nil {
+			if fp := fingerprintInText.FindStringSubmatch(m[1]); fp != nil {
+				legacyFP = strings.ToLower(fp[1])
+			} else if cs := checksumInText.FindStringSubmatch(m[1]); cs != nil {
+				checksum = strings.ToLower(cs[1])
 			}
 		}
 	}
-	return "", fmt.Errorf("fingerprint not found in %s (add TunnelCert:sha256:... to ClientComment)", filename)
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("%s: %v", filename, err)
+	}
+
+	if lineFP != "" {
+		if legacyFP != "" && legacyFP != lineFP {
+			return "", fmt.Errorf("%s: fingerprint in ClientComment differs from the '# TunnelCert:' line", filename)
+		}
+		want := fingerprintChecksum(lineFP)
+		if checksum != "" && checksum != want {
+			return "", fmt.Errorf("%s: checksum TunnelCert:%s in ClientComment does not match the '# TunnelCert:' line (expected TunnelCert:%s)", filename, checksum, want)
+		}
+		if checksum == "" && legacyFP == "" {
+			log.Printf("Warning: %s: no TunnelCert:%s in ClientComment", filename, want)
+		}
+		return lineFP, nil
+	}
+	if legacyFP != "" {
+		return legacyFP, nil
+	}
+	if checksum != "" {
+		return "", fmt.Errorf("%s: ClientComment has TunnelCert:%s but the '# TunnelCert:sha256:...' line is missing", filename, checksum)
+	}
+	return "", fmt.Errorf("fingerprint not found in %s (add '# TunnelCert:sha256:...' line, see register-client.sh)", filename)
 }
 
 // calculateCertFingerprint returns the SHA256 fingerprint of a certificate
@@ -261,7 +312,7 @@ func handleTunnel(w http.ResponseWriter, r *http.Request) {
 	certFingerprint := calculateCertFingerprint(r.TLS.PeerCertificates[0])
 	expectedFingerprint, err := getCertFingerprint(cn)
 	if err != nil {
-		log.Printf("No fingerprint configured for '%s', rejecting (from %s)", cn, r.RemoteAddr)
+		log.Printf("No valid fingerprint configured for '%s', rejecting (from %s): %v", cn, r.RemoteAddr, err)
 		http.Error(w, "Certificate not registered", http.StatusForbidden)
 		return
 	}

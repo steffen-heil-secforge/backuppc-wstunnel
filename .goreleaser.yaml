@@ -81,6 +81,10 @@ nfpms:
         dst: /usr/share/backuppc-tunnel/register-client.sh
         file_info:
           mode: 0755
+      - src: scripts/tunnelcert-lib.sh
+        dst: /usr/share/backuppc-tunnel/tunnelcert-lib.sh
+        file_info:
+          mode: 0644
     scripts:
       postinstall: scripts/server-postinstall.sh
       preremove: scripts/server-preremove.sh

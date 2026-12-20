@@ -26,7 +26,7 @@ This is a WebSocket-based reverse tunnel enabling BackupPC to back up clients be
 ### Server (`cmd/server/main.go`)
 - Listens on two ports: mTLS tunnel (default :8443) and local API (default 127.0.0.1:8444)
 - Authenticates clients via mTLS with certificate CN as hostname
-- Validates certificate fingerprint against `TunnelCert:sha256:...` in BackupPC host config (`$Conf{ClientComment}`)
+- Validates certificate fingerprint against the `# TunnelCert:sha256:...` comment line in the BackupPC host config; `$Conf{ClientComment}` holds only `TunnelCert:<8 hex>` (CRC32 of the fingerprint, must match). Legacy: full fingerprint in `ClientComment`
 - Reads `RsyncdClientPort` from BackupPC's `/etc/backuppc/<hostname>.pl` to bind a local port
 - Tunnels TCP connections from that local port to the client over WebSocket
 - Auto-triggers backup via `BackupPC_serverMesg` when client connects
@@ -50,12 +50,13 @@ This is a WebSocket-based reverse tunnel enabling BackupPC to back up clients be
 
 - **Server certs**: `/etc/backuppc-tunnel/` (ca.crt, server.crt, server.key)
 - **Client config**: Single `.conf` file containing server address + embedded PEM certs
-- **BackupPC integration**: Host config needs `ClientNameAlias`, `RsyncdClientPort`, and `TunnelCert:sha256:...` in `ClientComment`
+- **BackupPC integration**: Host config needs `ClientNameAlias`, `RsyncdClientPort`, the `# TunnelCert:sha256:...` line and `TunnelCert:<crc32>` in `ClientComment`
 
 ## Scripts
 
 - `scripts/init-ca.sh` - Initialize CA and server certificate
 - `scripts/register-client.sh` - Create client cert and add fingerprint to BackupPC config
+- `scripts/tunnelcert-lib.sh` - `tunnelcert_set` / `tunnelcert_checksum` helpers (used by register-client.sh)
 
 ## Release
 

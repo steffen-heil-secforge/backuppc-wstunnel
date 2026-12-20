@@ -105,8 +105,11 @@ $Conf{RsyncdClientPort} = 64701;
 # Which rsync modules to back up
 $Conf{RsyncShareName} = ['documents', 'photos'];
 
-# Certificate fingerprint (added by register-client.sh)
-$Conf{ClientComment} = 'TunnelCert:sha256:abc123...';
+# Certificate fingerprint (both added by register-client.sh):
+# the full fingerprint on a comment line at the top of the file ...
+# TunnelCert:sha256:abc123...
+# ... and a short checksum of it in ClientComment
+$Conf{ClientComment} = 'TunnelCert:1a2b3c4d';
 ```
 
 **Important BackupPC settings:**
@@ -117,7 +120,17 @@ $Conf{ClientComment} = 'TunnelCert:sha256:abc123...';
 | `XferMethod` | Must be `'rsyncd'` |
 | `RsyncdClientPort` | Unique port per client (e.g., 64701, 64702, ...) |
 | `RsyncShareName` | List of rsync modules to back up |
-| `ClientComment` | Must contain `TunnelCert:sha256:...` fingerprint |
+| `# TunnelCert:sha256:...` | Comment line with the full certificate fingerprint |
+| `ClientComment` | Contains `TunnelCert:<8 hex>`, a CRC32 checksum of the full fingerprint |
+
+**Why a comment line:** `ClientComment` is shown in the BackupPC web UI (host summary and host page), so it only carries a short checksum. The full fingerprint lives on a Perl comment line, which the UI never shows. BackupPC keeps comment lines when its config editor rewrites the file. The server rejects the client if the checksum does not match the fingerprint. The legacy format (full `TunnelCert:sha256:...` inside `ClientComment`) is still accepted.
+
+To set or change the fingerprint of an existing host without creating a new certificate:
+
+```bash
+. /usr/share/backuppc-tunnel/tunnelcert-lib.sh
+tunnelcert_set /etc/backuppc/my-laptop.pl sha256:abc123...
+```
 
 **Note:** `RsyncdUserName` and `RsyncdPasswd` are not needed. The client spawns rsync internally without opening a network port, so no password authentication is required. Security is provided by mTLS certificates.
 
@@ -231,7 +244,7 @@ backuppc-tunnel-client.exe -config client.conf
 
 1. Client connects to `wss://backup.example.com:443/tunnel` with mTLS
 2. Server extracts hostname from certificate CN
-3. Server verifies fingerprint against `TunnelCert:...` in BackupPC config
+3. Server verifies the certificate fingerprint against the `# TunnelCert:sha256:...` line (and the checksum in `ClientComment`) in BackupPC config
 4. Server reads `RsyncdClientPort` from `/etc/backuppc/<hostname>.pl`
 5. Server binds to `127.0.0.1:<port>` and accepts BackupPC connections
 6. When BackupPC connects, data is tunneled to client over WebSocket
@@ -276,7 +289,8 @@ journalctl -u backuppc-tunnel -f
 | Error | Cause |
 |-------|-------|
 | `unknown host` | Certificate CN not in `/etc/backuppc/hosts` |
-| `fingerprint mismatch` | Certificate doesn't match `TunnelCert:...` in host config |
+| `fingerprint mismatch` | Certificate doesn't match the `# TunnelCert:` line in host config |
+| `checksum ... does not match` | `TunnelCert:<8 hex>` in `ClientComment` doesn't belong to the `# TunnelCert:` line (edited by hand?) |
 | `already connected` | Previous connection still active |
 | `port unavailable` | Another process using the assigned port |
 
